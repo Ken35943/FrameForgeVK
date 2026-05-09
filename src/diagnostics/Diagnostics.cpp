@@ -1,0 +1,240 @@
+#include "diagnostics/Diagnostics.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+#include <sstream>
+
+namespace frameforge_vk {
+
+Diagnostics& Diagnostics::Instance()
+{
+    static Diagnostics diagnostics;
+    return diagnostics;
+}
+
+Diagnostics::~Diagnostics()
+{
+    WriteReport();
+}
+
+void Diagnostics::Log(const std::string& message)
+{
+    std::cerr << "[FrameForgeVK] " << message << '\n';
+}
+
+std::uint64_t Diagnostics::SwapchainKey(VkSwapchainKHR swapchain)
+{
+#if VK_USE_64_BIT_PTR_DEFINES == 1
+    return reinterpret_cast<std::uint64_t>(swapchain);
+#else
+    return static_cast<std::uint64_t>(swapchain);
+#endif
+}
+
+void Diagnostics::RecordPresent(
+    const VkPresentInfoKHR* presentInfo,
+    VkResult result,
+    std::chrono::steady_clock::time_point now,
+    bool summaryLog)
+{
+    std::vector<std::string> summaries;
+    std::scoped_lock lock(mutex_);
+
+    const uint32_t swapchainCount = presentInfo != nullptr ? presentInfo->swapchainCount : 0;
+    const VkSwapchainKHR* swapchains = presentInfo != nullptr ? presentInfo->pSwapchains : nullptr;
+    const VkResult* perSwapchainResults = presentInfo != nullptr ? presentInfo->pResults : nullptr;
+    if (swapchainCount == 0 || swapchains == nullptr) {
+        return;
+    }
+
+    for (uint32_t index = 0; index < swapchainCount; ++index) {
+        const VkResult swapchainResult = perSwapchainResults != nullptr ? perSwapchainResults[index] : result;
+        const std::uint64_t key = SwapchainKey(swapchains[index]);
+        auto& stats = swapchains_[key];
+
+        if (stats.lastPresent.time_since_epoch().count() != 0) {
+            const auto delta = std::chrono::duration<double, std::milli>(now - stats.lastPresent).count();
+            stats.frameTimesMs.push_back(delta);
+        }
+        stats.lastPresent = now;
+        ++stats.presentCount;
+
+        switch (swapchainResult) {
+        case VK_SUCCESS:
+            ++stats.successCount;
+            break;
+        case VK_SUBOPTIMAL_KHR:
+            ++stats.suboptimalCount;
+            break;
+        case VK_ERROR_OUT_OF_DATE_KHR:
+            ++stats.outOfDateCount;
+            break;
+        default:
+            if (result < 0) {
+                ++stats.otherErrorCount;
+            }
+            break;
+        }
+
+        if (stats.lastSummary.time_since_epoch().count() == 0) {
+            stats.lastSummary = now;
+        } else if (summaryLog && now - stats.lastSummary >= std::chrono::seconds(1)) {
+            stats.lastSummary = now;
+            summaries.push_back(FormatSummary(key, BuildStats(stats)));
+        }
+    }
+
+    for (const auto& summary : summaries) {
+        std::cerr << "[FrameForgeVK] " << summary << '\n';
+    }
+}
+
+PresentStats Diagnostics::BuildStats(const SwapchainStats& swapchain)
+{
+    PresentStats stats;
+    stats.presentCount = swapchain.presentCount;
+    stats.successCount = swapchain.successCount;
+    stats.suboptimalCount = swapchain.suboptimalCount;
+    stats.outOfDateCount = swapchain.outOfDateCount;
+    stats.otherErrorCount = swapchain.otherErrorCount;
+
+    if (swapchain.frameTimesMs.empty()) {
+        return stats;
+    }
+
+    const auto& samples = swapchain.frameTimesMs;
+    const double sum = std::accumulate(samples.begin(), samples.end(), 0.0);
+    stats.averageFrameMs = sum / static_cast<double>(samples.size());
+    stats.presentFps = stats.averageFrameMs > 0.0 ? 1000.0 / stats.averageFrameMs : 0.0;
+    stats.minFrameMs = *std::min_element(samples.begin(), samples.end());
+    stats.maxFrameMs = *std::max_element(samples.begin(), samples.end());
+
+    std::vector<double> sorted = samples;
+    std::sort(sorted.begin(), sorted.end());
+    const auto p95Index = static_cast<std::size_t>(
+        std::ceil(static_cast<double>(sorted.size()) * 0.95) - 1.0);
+    stats.p95FrameMs = sorted[std::min(p95Index, sorted.size() - 1)];
+
+    double variance = 0.0;
+    for (double value : samples) {
+        const double delta = value - stats.averageFrameMs;
+        variance += delta * delta;
+    }
+    variance /= static_cast<double>(samples.size());
+    stats.jitterMs = std::sqrt(variance);
+    return stats;
+}
+
+PresentStats Diagnostics::Snapshot() const
+{
+    std::scoped_lock lock(mutex_);
+    SwapchainStats aggregate;
+    for (const auto& entry : swapchains_) {
+        aggregate.frameTimesMs.insert(
+            aggregate.frameTimesMs.end(),
+            entry.second.frameTimesMs.begin(),
+            entry.second.frameTimesMs.end());
+        aggregate.presentCount += entry.second.presentCount;
+        aggregate.successCount += entry.second.successCount;
+        aggregate.suboptimalCount += entry.second.suboptimalCount;
+        aggregate.outOfDateCount += entry.second.outOfDateCount;
+        aggregate.otherErrorCount += entry.second.otherErrorCount;
+    }
+    return BuildStats(aggregate);
+}
+
+std::string Diagnostics::FormatSummary(std::uint64_t swapchainKey, const PresentStats& stats)
+{
+    std::ostringstream stream;
+    stream << "summary swapchain=0x" << std::hex << swapchainKey << std::dec
+           << " present_fps=" << stats.presentFps
+           << " average_frame_ms=" << stats.averageFrameMs
+           << " min_frame_ms=" << stats.minFrameMs
+           << " max_frame_ms=" << stats.maxFrameMs
+           << " p95_frame_ms=" << stats.p95FrameMs
+           << " jitter_ms=" << stats.jitterMs
+           << " present_count=" << stats.presentCount
+           << " results={success:" << stats.successCount
+           << ",suboptimal:" << stats.suboptimalCount
+           << ",out_of_date:" << stats.outOfDateCount
+           << ",other_errors:" << stats.otherErrorCount << "}";
+    return stream.str();
+}
+
+void Diagnostics::WriteReport(const std::string& path)
+{
+    std::scoped_lock lock(mutex_);
+    if (reportWritten_ || swapchains_.empty()) {
+        return;
+    }
+    reportWritten_ = true;
+
+    std::ofstream file(path);
+    if (!file) {
+        return;
+    }
+
+    SwapchainStats aggregateSource;
+    for (const auto& entry : swapchains_) {
+        aggregateSource.frameTimesMs.insert(
+            aggregateSource.frameTimesMs.end(),
+            entry.second.frameTimesMs.begin(),
+            entry.second.frameTimesMs.end());
+        aggregateSource.presentCount += entry.second.presentCount;
+        aggregateSource.successCount += entry.second.successCount;
+        aggregateSource.suboptimalCount += entry.second.suboptimalCount;
+        aggregateSource.outOfDateCount += entry.second.outOfDateCount;
+        aggregateSource.otherErrorCount += entry.second.otherErrorCount;
+    }
+    const PresentStats aggregate = BuildStats(aggregateSource);
+    file << "{\n";
+    file << "  \"aggregate\": {\n";
+    file << "    \"present_fps\": " << aggregate.presentFps << ",\n";
+    file << "    \"average_frame_ms\": " << aggregate.averageFrameMs << ",\n";
+    file << "    \"min_frame_ms\": " << aggregate.minFrameMs << ",\n";
+    file << "    \"max_frame_ms\": " << aggregate.maxFrameMs << ",\n";
+    file << "    \"p95_frame_ms\": " << aggregate.p95FrameMs << ",\n";
+    file << "    \"jitter_ms\": " << aggregate.jitterMs << ",\n";
+    file << "    \"present_count\": " << aggregate.presentCount << ",\n";
+    file << "    \"results\": {\n";
+    file << "      \"VK_SUCCESS\": " << aggregate.successCount << ",\n";
+    file << "      \"VK_SUBOPTIMAL_KHR\": " << aggregate.suboptimalCount << ",\n";
+    file << "      \"VK_ERROR_OUT_OF_DATE_KHR\": " << aggregate.outOfDateCount << ",\n";
+    file << "      \"other_errors\": " << aggregate.otherErrorCount << "\n";
+    file << "    }\n";
+    file << "  },\n";
+    file << "  \"swapchains\": [\n";
+
+    bool first = true;
+    for (const auto& entry : swapchains_) {
+        const PresentStats stats = BuildStats(entry.second);
+        if (!first) {
+            file << ",\n";
+        }
+        first = false;
+        file << "    {\n";
+        file << "      \"handle\": \"0x" << std::hex << entry.first << std::dec << "\",\n";
+        file << "      \"present_fps\": " << stats.presentFps << ",\n";
+        file << "      \"average_frame_ms\": " << stats.averageFrameMs << ",\n";
+        file << "      \"min_frame_ms\": " << stats.minFrameMs << ",\n";
+        file << "      \"max_frame_ms\": " << stats.maxFrameMs << ",\n";
+        file << "      \"p95_frame_ms\": " << stats.p95FrameMs << ",\n";
+        file << "      \"jitter_ms\": " << stats.jitterMs << ",\n";
+        file << "      \"present_count\": " << stats.presentCount << ",\n";
+        file << "      \"results\": {\n";
+        file << "        \"VK_SUCCESS\": " << stats.successCount << ",\n";
+        file << "        \"VK_SUBOPTIMAL_KHR\": " << stats.suboptimalCount << ",\n";
+        file << "        \"VK_ERROR_OUT_OF_DATE_KHR\": " << stats.outOfDateCount << ",\n";
+        file << "        \"other_errors\": " << stats.otherErrorCount << "\n";
+        file << "      }\n";
+        file << "    }";
+    }
+
+    file << "\n  ]\n";
+    file << "}\n";
+}
+
+} // namespace frameforge_vk
