@@ -1,3 +1,4 @@
 build/
 *.log
 frameforge_vk_report.json
+frameforge_vk_config.json
