@@ -19,9 +19,10 @@ This is a diagnostic approximation, not a full frame pacing solution.
 Current reporting:
 
 ```text
-FRAMEFORGE_VK_LOG=1 emits one summary per swapchain roughly once per second
+FRAMEFORGE_VK_LOG=1 emits one summary per swapchain at summary_interval_ms
 FRAMEFORGE_VK_LOG=2 emits per-frame present details
 frameforge_vk_report.json is written on process exit
+report_path can be changed in config or with FRAMEFORGE_VK_REPORT
 ```
 
 Future metrics:

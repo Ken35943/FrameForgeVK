@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <numeric>
 #include <sstream>
+#include <ctime>
 
 namespace frameforge_vk {
 
@@ -17,7 +19,21 @@ Diagnostics& Diagnostics::Instance()
 
 Diagnostics::~Diagnostics()
 {
-    WriteReport();
+    WriteReport(reportPath_.string());
+}
+
+void Diagnostics::Configure(const Config& config, uint32_t vulkanApiVersion)
+{
+    std::scoped_lock lock(mutex_);
+    enabled_ = config.enabled;
+    reportPath_ = config.reportPath;
+    summaryIntervalMs_ = config.summaryIntervalMs;
+    maxSamplesPerSwapchain_ = config.maxSamplesPerSwapchain;
+    processName_ = config.processName;
+    vulkanApiVersion_ = vulkanApiVersion == 0 ? VK_API_VERSION_1_0 : vulkanApiVersion;
+    if (startTimestamp_.empty()) {
+        startTimestamp_ = CurrentTimestamp();
+    }
 }
 
 void Diagnostics::Log(const std::string& message)
@@ -42,6 +58,9 @@ void Diagnostics::RecordPresent(
 {
     std::vector<std::string> summaries;
     std::scoped_lock lock(mutex_);
+    if (!enabled_) {
+        return;
+    }
 
     const uint32_t swapchainCount = presentInfo != nullptr ? presentInfo->swapchainCount : 0;
     const VkSwapchainKHR* swapchains = presentInfo != nullptr ? presentInfo->pSwapchains : nullptr;
@@ -58,6 +77,9 @@ void Diagnostics::RecordPresent(
         if (stats.lastPresent.time_since_epoch().count() != 0) {
             const auto delta = std::chrono::duration<double, std::milli>(now - stats.lastPresent).count();
             stats.frameTimesMs.push_back(delta);
+            if (stats.frameTimesMs.size() > maxSamplesPerSwapchain_) {
+                stats.frameTimesMs.erase(stats.frameTimesMs.begin());
+            }
         }
         stats.lastPresent = now;
         ++stats.presentCount;
@@ -81,7 +103,8 @@ void Diagnostics::RecordPresent(
 
         if (stats.lastSummary.time_since_epoch().count() == 0) {
             stats.lastSummary = now;
-        } else if (summaryLog && now - stats.lastSummary >= std::chrono::seconds(1)) {
+        } else if (summaryLog &&
+            now - stats.lastSummary >= std::chrono::milliseconds(summaryIntervalMs_)) {
             stats.lastSummary = now;
             summaries.push_back(FormatSummary(key, BuildStats(stats)));
         }
@@ -164,10 +187,33 @@ std::string Diagnostics::FormatSummary(std::uint64_t swapchainKey, const Present
     return stream.str();
 }
 
+std::string Diagnostics::CurrentTimestamp()
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#if defined(_WIN32)
+    gmtime_s(&tm, &now);
+#else
+    gmtime_r(&now, &tm);
+#endif
+    std::ostringstream stream;
+    stream << std::put_time(&tm, "%Y-%m-%dT%H:%M:%SZ");
+    return stream.str();
+}
+
+std::string Diagnostics::VersionString(uint32_t version)
+{
+    std::ostringstream stream;
+    stream << VK_VERSION_MAJOR(version) << '.'
+           << VK_VERSION_MINOR(version) << '.'
+           << VK_VERSION_PATCH(version);
+    return stream.str();
+}
+
 void Diagnostics::WriteReport(const std::string& path)
 {
     std::scoped_lock lock(mutex_);
-    if (reportWritten_ || swapchains_.empty()) {
+    if (!enabled_ || reportWritten_ || swapchains_.empty()) {
         return;
     }
     reportWritten_ = true;
@@ -191,6 +237,12 @@ void Diagnostics::WriteReport(const std::string& path)
     }
     const PresentStats aggregate = BuildStats(aggregateSource);
     file << "{\n";
+    file << "  \"metadata\": {\n";
+    file << "    \"app_process_name\": \"" << processName_ << "\",\n";
+    file << "    \"timestamp\": \"" << (startTimestamp_.empty() ? CurrentTimestamp() : startTimestamp_) << "\",\n";
+    file << "    \"layer_version\": \"0.1.5\",\n";
+    file << "    \"vulkan_api_version\": \"" << VersionString(vulkanApiVersion_) << "\"\n";
+    file << "  },\n";
     file << "  \"aggregate\": {\n";
     file << "    \"present_fps\": " << aggregate.presentFps << ",\n";
     file << "    \"average_frame_ms\": " << aggregate.averageFrameMs << ",\n";

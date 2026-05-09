@@ -9,6 +9,8 @@
 
 #include <vulkan/vulkan.h>
 
+#include "config/Config.h"
+
 namespace frameforge_vk {
 
 struct PresentStats {
@@ -30,6 +32,7 @@ public:
     static Diagnostics& Instance();
     ~Diagnostics();
 
+    void Configure(const Config& config, uint32_t vulkanApiVersion);
     void Log(const std::string& message);
     void RecordPresent(
         const VkPresentInfoKHR* presentInfo,
@@ -56,10 +59,19 @@ private:
     static PresentStats BuildStats(const SwapchainStats& swapchain);
     static std::uint64_t SwapchainKey(VkSwapchainKHR swapchain);
     static std::string FormatSummary(std::uint64_t swapchainKey, const PresentStats& stats);
+    static std::string CurrentTimestamp();
+    static std::string VersionString(uint32_t version);
 
     mutable std::mutex mutex_;
     std::unordered_map<std::uint64_t, SwapchainStats> swapchains_;
     bool reportWritten_ = false;
+    std::filesystem::path reportPath_ = "frameforge_vk_report.json";
+    int summaryIntervalMs_ = 1000;
+    std::size_t maxSamplesPerSwapchain_ = 10000;
+    std::string processName_ = "unknown";
+    std::string startTimestamp_;
+    uint32_t vulkanApiVersion_ = VK_API_VERSION_1_0;
+    bool enabled_ = true;
 };
 
 } // namespace frameforge_vk

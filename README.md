@@ -55,8 +55,42 @@ cmake --build build -j
 
 ```bash
 ./build/frameforge-vk-cli validate
+./build/frameforge-vk-cli doctor
+./build/frameforge-vk-cli write-default-config
+./build/frameforge-vk-cli print-config
 ./build/frameforge-vk-cli benchmark
 ```
+
+## Configuration
+
+FrameForgeVK reads `frameforge_vk_config.json` from the current working directory by default. Generate one with:
+
+```bash
+./build/frameforge-vk-cli write-default-config
+```
+
+Supported fields:
+
+```json
+{
+  "enabled": true,
+  "log_level": 1,
+  "report_path": "frameforge_vk_report.json",
+  "summary_interval_ms": 1000,
+  "app_name_filter": "",
+  "max_samples_per_swapchain": 10000
+}
+```
+
+Environment overrides:
+
+```text
+FRAMEFORGE_VK_CONFIG   path to a JSON config file
+FRAMEFORGE_VK_LOG      overrides log_level with 0, 1, or 2
+FRAMEFORGE_VK_REPORT   overrides report_path
+```
+
+`app_name_filter` disables diagnostics unless the current process name contains the configured substring. Vulkan calls are still passed through unchanged.
 
 ## Use as an Explicit Vulkan Layer
 

@@ -57,7 +57,7 @@ void* DispatchKey(T dispatchable)
 
 void LogLookup(const char* kind, const char* name)
 {
-    if (g_config.logLevel < 2 || name == nullptr) {
+    if (!g_config.enabled || g_config.logLevel < 2 || name == nullptr) {
         return;
     }
     Diagnostics::Instance().Log(std::string(kind) + " requested: " + name);
@@ -65,7 +65,7 @@ void LogLookup(const char* kind, const char* name)
 
 void LogImportant(const std::string& message)
 {
-    if (g_config.logLevel >= 1) {
+    if (g_config.enabled && g_config.logLevel >= 1) {
         Diagnostics::Instance().Log(message);
     }
 }
@@ -81,7 +81,7 @@ bool IsImportantLookup(const char* name)
 
 void LogImportantLookup(const char* name)
 {
-    if (g_config.logLevel >= 1 && IsImportantLookup(name)) {
+    if (g_config.enabled && g_config.logLevel >= 1 && IsImportantLookup(name)) {
         Diagnostics::Instance().Log(std::string("lookup: ") + name);
     }
 }
@@ -120,6 +120,14 @@ VKAPI_ATTR VkResult VKAPI_CALL FrameForgeCreateInstance(
     VkInstance* instance)
 {
     LogImportant("vkCreateInstance");
+    const uint32_t apiVersion =
+        createInfo != nullptr &&
+            createInfo->pApplicationInfo != nullptr &&
+            createInfo->pApplicationInfo->apiVersion != 0
+        ? createInfo->pApplicationInfo->apiVersion
+        : VK_API_VERSION_1_0;
+    Diagnostics::Instance().Configure(g_config, apiVersion);
+
     auto* layerInfo = FindInstanceLayerInfo(createInfo);
     if (layerInfo == nullptr || layerInfo->u.pLayerInfo == nullptr) {
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -328,7 +336,7 @@ VKAPI_ATTR VkResult VKAPI_CALL FrameForgeQueuePresentKHR(
         return VK_SUCCESS;
     }
 
-    if (g_config.logLevel >= 2) {
+    if (g_config.enabled && g_config.logLevel >= 2) {
         Diagnostics::Instance().Log(
             std::string("vkQueuePresentKHR dispatch raw=") +
             (foundByRawHandle ? "yes" : "no") +
@@ -338,8 +346,8 @@ VKAPI_ATTR VkResult VKAPI_CALL FrameForgeQueuePresentKHR(
             (usedFallback ? "yes" : "no"));
     }
 
-    const bool summaryLog = g_config.logLevel >= 1;
-    const bool perFrameLog = g_config.logLevel >= 2;
+    const bool summaryLog = g_config.enabled && g_config.logLevel >= 1;
+    const bool perFrameLog = g_config.enabled && g_config.logLevel >= 2;
     PresentTracker::BeforePresent(queue, presentInfo, perFrameLog);
     VkResult result = dispatch.queuePresent(queue, presentInfo);
     PresentTracker::AfterPresent(queue, presentInfo, result, summaryLog, perFrameLog);

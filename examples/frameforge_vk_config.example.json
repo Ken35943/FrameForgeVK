@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "log_level": 1,
+  "report_path": "frameforge_vk_report.json",
+  "summary_interval_ms": 1000,
+  "app_name_filter": "",
+  "max_samples_per_swapchain": 10000
+}

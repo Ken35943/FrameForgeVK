@@ -21,8 +21,11 @@ per-swapchain present stats: implemented
 one-second summary logging: implemented
 JSON diagnostics export: implemented
 helper run/cleanup scripts: implemented
-config file parser with profile names
+JSON config file parser: implemented
+environment overrides: implemented
+CLI doctor/print-config/write-default-config: implemented
 benchmark duration/options
+named profiles
 better logging controls
 thread-safety review
 loader compatibility testing

@@ -9,7 +9,7 @@ src/layer/
   Vulkan layer entry points and dispatch chaining.
 
 src/config/
-  Placeholder config loader. Current phase reads environment variables only.
+  JSON config loader with environment overrides.
 
 src/diagnostics/
   Logging, per-swapchain present statistics, result counters, and JSON report export.
@@ -52,6 +52,18 @@ FRAMEFORGE_VK_LOG=2
 ```
 
 On process exit the diagnostics singleton writes `frameforge_vk_report.json` with aggregate and per-swapchain stats.
+
+## Configuration Flow
+
+```text
+default values
+  -> frameforge_vk_config.json, or FRAMEFORGE_VK_CONFIG path
+  -> FRAMEFORGE_VK_LOG override
+  -> FRAMEFORGE_VK_REPORT override
+  -> app_name_filter check
+```
+
+If `enabled` is false, or `app_name_filter` does not match the process name, diagnostics recording is disabled. The layer still resolves and forwards Vulkan calls normally.
 
 ## Non-Goals In This Branch
 
