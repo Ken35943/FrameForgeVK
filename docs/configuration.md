@@ -45,3 +45,14 @@ FRAMEFORGE_VK_REPORT
 ```
 
 The config system affects diagnostics only. It does not enable frame generation, image modification, or present pacing changes.
+
+## Validation Checklist
+
+```bash
+FRAMEFORGE_VK_LOG=0 ./scripts/run_vkcube_layer.sh --c 120
+FRAMEFORGE_VK_LOG=1 ./scripts/run_vkcube_layer.sh --c 240
+FRAMEFORGE_VK_LOG=2 ./scripts/run_vkcube_layer.sh --c 30
+FRAMEFORGE_VK_REPORT=/tmp/frameforge_vk_custom_report.json ./scripts/run_vkcube_layer.sh --c 120
+```
+
+To test `app_name_filter`, set it to `vkcube` for a matching run, then set it to a non-matching value. In both cases the app should run; only diagnostics recording should change.

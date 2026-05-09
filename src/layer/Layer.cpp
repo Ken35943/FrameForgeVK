@@ -25,6 +25,8 @@ struct InstanceDispatch {
     PFN_vkGetInstanceProcAddr getInstanceProcAddr = nullptr;
     PFN_vkDestroyInstance destroyInstance = nullptr;
     PFN_vkCreateDevice createDevice = nullptr;
+    PFN_vkGetPhysicalDeviceProperties getPhysicalDeviceProperties = nullptr;
+    PFN_vkGetPhysicalDeviceProperties2 getPhysicalDeviceProperties2 = nullptr;
 };
 
 struct DeviceDispatch {
@@ -32,6 +34,7 @@ struct DeviceDispatch {
     PFN_vkDestroyDevice destroyDevice = nullptr;
     PFN_vkGetDeviceQueue getDeviceQueue = nullptr;
     PFN_vkGetDeviceQueue2 getDeviceQueue2 = nullptr;
+    PFN_vkCreateSwapchainKHR createSwapchain = nullptr;
     PFN_vkQueuePresentKHR queuePresent = nullptr;
 };
 
@@ -40,6 +43,7 @@ std::unordered_map<void*, InstanceDispatch> g_instances;
 std::unordered_map<void*, DeviceDispatch> g_devices;
 std::unordered_map<void*, DeviceDispatch> g_queues;
 std::unordered_map<VkQueue, DeviceDispatch> g_rawQueues;
+InstanceDispatch g_mostRecentInstance;
 DeviceDispatch g_mostRecentDevice;
 Config g_config = ConfigLoader::LoadDefault();
 
@@ -74,6 +78,9 @@ bool IsImportantLookup(const char* name)
 {
     return name != nullptr &&
         (std::strcmp(name, "vkCreateSwapchainKHR") == 0 ||
+            std::strcmp(name, "vkGetPhysicalDeviceProperties") == 0 ||
+            std::strcmp(name, "vkGetPhysicalDeviceProperties2") == 0 ||
+            std::strcmp(name, "vkGetPhysicalDeviceProperties2KHR") == 0 ||
             std::strcmp(name, "vkAcquireNextImageKHR") == 0 ||
             std::strcmp(name, "vkAcquireNextImage2KHR") == 0 ||
             std::strcmp(name, "vkQueuePresentKHR") == 0);
@@ -150,9 +157,14 @@ VKAPI_ATTR VkResult VKAPI_CALL FrameForgeCreateInstance(
     dispatch.getInstanceProcAddr = nextGipa;
     dispatch.destroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(nextGipa(*instance, "vkDestroyInstance"));
     dispatch.createDevice = reinterpret_cast<PFN_vkCreateDevice>(nextGipa(*instance, "vkCreateDevice"));
+    dispatch.getPhysicalDeviceProperties =
+        reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(nextGipa(*instance, "vkGetPhysicalDeviceProperties"));
+    dispatch.getPhysicalDeviceProperties2 =
+        reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(nextGipa(*instance, "vkGetPhysicalDeviceProperties2"));
 
     std::scoped_lock lock(g_mutex);
     g_instances[DispatchKey(*instance)] = dispatch;
+    g_mostRecentInstance = dispatch;
     LogImportant("created instance dispatch");
     return result;
 }
@@ -169,6 +181,9 @@ VKAPI_ATTR void VKAPI_CALL FrameForgeDestroyInstance(
         if (it != g_instances.end()) {
             dispatch = it->second;
             g_instances.erase(it);
+        }
+        if (g_instances.empty()) {
+            g_mostRecentInstance = {};
         }
     }
 
@@ -208,7 +223,24 @@ VKAPI_ATTR VkResult VKAPI_CALL FrameForgeCreateDevice(
     dispatch.destroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(nextGdpa(*device, "vkDestroyDevice"));
     dispatch.getDeviceQueue = reinterpret_cast<PFN_vkGetDeviceQueue>(nextGdpa(*device, "vkGetDeviceQueue"));
     dispatch.getDeviceQueue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(nextGdpa(*device, "vkGetDeviceQueue2"));
+    dispatch.createSwapchain = reinterpret_cast<PFN_vkCreateSwapchainKHR>(nextGdpa(*device, "vkCreateSwapchainKHR"));
     dispatch.queuePresent = reinterpret_cast<PFN_vkQueuePresentKHR>(nextGdpa(*device, "vkQueuePresentKHR"));
+
+    if (g_config.enabled) {
+        PFN_vkGetPhysicalDeviceProperties getProperties = nullptr;
+        {
+            std::scoped_lock lock(g_mutex);
+            auto instanceIt = g_instances.find(DispatchKey(physicalDevice));
+            if (instanceIt != g_instances.end()) {
+                getProperties = instanceIt->second.getPhysicalDeviceProperties;
+            }
+        }
+        if (getProperties != nullptr) {
+            VkPhysicalDeviceProperties properties{};
+            getProperties(physicalDevice, &properties);
+            Diagnostics::Instance().RecordPhysicalDevice(properties);
+        }
+    }
 
     std::scoped_lock lock(g_mutex);
     g_devices[DispatchKey(*device)] = dispatch;
@@ -305,6 +337,89 @@ VKAPI_ATTR void VKAPI_CALL FrameForgeGetDeviceQueue2(
     }
 }
 
+VKAPI_ATTR void VKAPI_CALL FrameForgeGetPhysicalDeviceProperties(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties* properties)
+{
+    InstanceDispatch dispatch;
+    {
+        std::scoped_lock lock(g_mutex);
+        auto it = g_instances.find(DispatchKey(physicalDevice));
+        if (it != g_instances.end()) {
+            dispatch = it->second;
+        } else if (g_mostRecentInstance.getPhysicalDeviceProperties != nullptr) {
+            dispatch = g_mostRecentInstance;
+        }
+    }
+
+    if (dispatch.getPhysicalDeviceProperties == nullptr) {
+        return;
+    }
+
+    dispatch.getPhysicalDeviceProperties(physicalDevice, properties);
+    if (properties != nullptr) {
+        Diagnostics::Instance().RecordPhysicalDevice(*properties);
+    }
+}
+
+VKAPI_ATTR void VKAPI_CALL FrameForgeGetPhysicalDeviceProperties2(
+    VkPhysicalDevice physicalDevice,
+    VkPhysicalDeviceProperties2* properties)
+{
+    InstanceDispatch dispatch;
+    {
+        std::scoped_lock lock(g_mutex);
+        auto it = g_instances.find(DispatchKey(physicalDevice));
+        if (it != g_instances.end()) {
+            dispatch = it->second;
+        } else if (g_mostRecentInstance.getPhysicalDeviceProperties2 != nullptr ||
+            g_mostRecentInstance.getPhysicalDeviceProperties != nullptr) {
+            dispatch = g_mostRecentInstance;
+        }
+    }
+
+    if (dispatch.getPhysicalDeviceProperties2 == nullptr) {
+        if (dispatch.getPhysicalDeviceProperties != nullptr && properties != nullptr) {
+            dispatch.getPhysicalDeviceProperties(physicalDevice, &properties->properties);
+            Diagnostics::Instance().RecordPhysicalDevice(properties->properties);
+        }
+        return;
+    }
+
+    dispatch.getPhysicalDeviceProperties2(physicalDevice, properties);
+    if (properties != nullptr) {
+        Diagnostics::Instance().RecordPhysicalDevice(properties->properties);
+    }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL FrameForgeCreateSwapchainKHR(
+    VkDevice device,
+    const VkSwapchainCreateInfoKHR* createInfo,
+    const VkAllocationCallbacks* allocator,
+    VkSwapchainKHR* swapchain)
+{
+    DeviceDispatch dispatch;
+    {
+        std::scoped_lock lock(g_mutex);
+        auto it = g_devices.find(DispatchKey(device));
+        if (it != g_devices.end()) {
+            dispatch = it->second;
+        } else if (g_mostRecentDevice.createSwapchain != nullptr) {
+            dispatch = g_mostRecentDevice;
+        }
+    }
+
+    if (dispatch.createSwapchain == nullptr) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+
+    VkResult result = dispatch.createSwapchain(device, createInfo, allocator, swapchain);
+    if (result == VK_SUCCESS && createInfo != nullptr && swapchain != nullptr) {
+        Diagnostics::Instance().RecordSwapchain(*swapchain, *createInfo);
+    }
+    return result;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL FrameForgeQueuePresentKHR(
     VkQueue queue,
     const VkPresentInfoKHR* presentInfo)
@@ -396,6 +511,21 @@ PFN_vkVoidFunction GetInstanceProc(VkInstance instance, const char* name)
     if (std::strcmp(name, "vkCreateDevice") == 0) {
         return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeCreateDevice);
     }
+    if (std::strcmp(name, "vkGetPhysicalDeviceProperties") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeGetPhysicalDeviceProperties);
+    }
+    if (std::strcmp(name, "vkGetPhysicalDeviceProperties2") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeGetPhysicalDeviceProperties2);
+    }
+    if (std::strcmp(name, "vkGetPhysicalDeviceProperties2KHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeGetPhysicalDeviceProperties2);
+    }
+    if (std::strcmp(name, "vkCreateSwapchainKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeCreateSwapchainKHR);
+    }
+    if (std::strcmp(name, "vkQueuePresentKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeQueuePresentKHR);
+    }
 
     if (instance == VK_NULL_HANDLE) {
         return GetGlobalProc(name);
@@ -427,6 +557,9 @@ PFN_vkVoidFunction GetDeviceProc(VkDevice device, const char* name)
     }
     if (std::strcmp(name, "vkGetDeviceQueue2") == 0) {
         return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeGetDeviceQueue2);
+    }
+    if (std::strcmp(name, "vkCreateSwapchainKHR") == 0) {
+        return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeCreateSwapchainKHR);
     }
     if (std::strcmp(name, "vkQueuePresentKHR") == 0) {
         return reinterpret_cast<PFN_vkVoidFunction>(FrameForgeQueuePresentKHR);

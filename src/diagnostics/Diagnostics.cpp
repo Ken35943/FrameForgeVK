@@ -11,6 +11,39 @@
 
 namespace frameforge_vk {
 
+namespace {
+
+std::string JsonEscape(const std::string& value)
+{
+    std::string escaped;
+    escaped.reserve(value.size());
+    for (char c : value) {
+        switch (c) {
+        case '\\':
+            escaped += "\\\\";
+            break;
+        case '"':
+            escaped += "\\\"";
+            break;
+        case '\n':
+            escaped += "\\n";
+            break;
+        case '\r':
+            escaped += "\\r";
+            break;
+        case '\t':
+            escaped += "\\t";
+            break;
+        default:
+            escaped += c;
+            break;
+        }
+    }
+    return escaped;
+}
+
+} // namespace
+
 Diagnostics& Diagnostics::Instance()
 {
     static Diagnostics diagnostics;
@@ -95,7 +128,7 @@ void Diagnostics::RecordPresent(
             ++stats.outOfDateCount;
             break;
         default:
-            if (result < 0) {
+            if (swapchainResult < 0) {
                 ++stats.otherErrorCount;
             }
             break;
@@ -113,6 +146,46 @@ void Diagnostics::RecordPresent(
     for (const auto& summary : summaries) {
         std::cerr << "[FrameForgeVK] " << summary << '\n';
     }
+}
+
+void Diagnostics::RecordPhysicalDevice(const VkPhysicalDeviceProperties& properties)
+{
+    std::scoped_lock lock(mutex_);
+    if (!enabled_) {
+        return;
+    }
+
+    for (const auto& device : physicalDevices_) {
+        if (device.vendorId == properties.vendorID &&
+            device.deviceId == properties.deviceID &&
+            device.name == properties.deviceName) {
+            return;
+        }
+    }
+
+    PhysicalDeviceMetadata metadata;
+    metadata.name = properties.deviceName;
+    metadata.vendorId = properties.vendorID;
+    metadata.deviceId = properties.deviceID;
+    metadata.deviceType = properties.deviceType;
+    metadata.apiVersion = properties.apiVersion;
+    physicalDevices_.push_back(metadata);
+}
+
+void Diagnostics::RecordSwapchain(VkSwapchainKHR swapchain, const VkSwapchainCreateInfoKHR& createInfo)
+{
+    std::scoped_lock lock(mutex_);
+    if (!enabled_ || swapchain == VK_NULL_HANDLE) {
+        return;
+    }
+
+    SwapchainMetadata metadata;
+    metadata.minImageCount = createInfo.minImageCount;
+    metadata.imageFormat = createInfo.imageFormat;
+    metadata.colorSpace = createInfo.imageColorSpace;
+    metadata.extent = createInfo.imageExtent;
+    metadata.presentMode = createInfo.presentMode;
+    swapchainMetadata_[SwapchainKey(swapchain)] = metadata;
 }
 
 PresentStats Diagnostics::BuildStats(const SwapchainStats& swapchain)
@@ -210,6 +283,23 @@ std::string Diagnostics::VersionString(uint32_t version)
     return stream.str();
 }
 
+std::string Diagnostics::DeviceTypeString(VkPhysicalDeviceType type)
+{
+    switch (type) {
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+        return "integrated_gpu";
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+        return "discrete_gpu";
+    case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+        return "virtual_gpu";
+    case VK_PHYSICAL_DEVICE_TYPE_CPU:
+        return "cpu";
+    case VK_PHYSICAL_DEVICE_TYPE_OTHER:
+    default:
+        return "other";
+    }
+}
+
 void Diagnostics::WriteReport(const std::string& path)
 {
     std::scoped_lock lock(mutex_);
@@ -238,11 +328,26 @@ void Diagnostics::WriteReport(const std::string& path)
     const PresentStats aggregate = BuildStats(aggregateSource);
     file << "{\n";
     file << "  \"metadata\": {\n";
-    file << "    \"app_process_name\": \"" << processName_ << "\",\n";
+    file << "    \"app_process_name\": \"" << JsonEscape(processName_) << "\",\n";
     file << "    \"timestamp\": \"" << (startTimestamp_.empty() ? CurrentTimestamp() : startTimestamp_) << "\",\n";
     file << "    \"layer_version\": \"0.1.5\",\n";
     file << "    \"vulkan_api_version\": \"" << VersionString(vulkanApiVersion_) << "\"\n";
     file << "  },\n";
+    file << "  \"physical_devices\": [\n";
+    for (std::size_t index = 0; index < physicalDevices_.size(); ++index) {
+        const auto& device = physicalDevices_[index];
+        if (index > 0) {
+            file << ",\n";
+        }
+        file << "    {\n";
+        file << "      \"name\": \"" << JsonEscape(device.name) << "\",\n";
+        file << "      \"vendor_id\": " << device.vendorId << ",\n";
+        file << "      \"device_id\": " << device.deviceId << ",\n";
+        file << "      \"device_type\": \"" << DeviceTypeString(device.deviceType) << "\",\n";
+        file << "      \"vulkan_api_version\": \"" << VersionString(device.apiVersion) << "\"\n";
+        file << "    }";
+    }
+    file << "\n  ],\n";
     file << "  \"aggregate\": {\n";
     file << "    \"present_fps\": " << aggregate.presentFps << ",\n";
     file << "    \"average_frame_ms\": " << aggregate.averageFrameMs << ",\n";
@@ -269,6 +374,21 @@ void Diagnostics::WriteReport(const std::string& path)
         first = false;
         file << "    {\n";
         file << "      \"handle\": \"0x" << std::hex << entry.first << std::dec << "\",\n";
+        auto metadata = swapchainMetadata_.find(entry.first);
+        if (metadata != swapchainMetadata_.end()) {
+            file << "      \"metadata\": {\n";
+            file << "        \"image_count\": " << metadata->second.minImageCount << ",\n";
+            file << "        \"surface_format\": {\n";
+            file << "          \"format\": " << static_cast<int>(metadata->second.imageFormat) << ",\n";
+            file << "          \"color_space\": " << static_cast<int>(metadata->second.colorSpace) << "\n";
+            file << "        },\n";
+            file << "        \"extent\": {\n";
+            file << "          \"width\": " << metadata->second.extent.width << ",\n";
+            file << "          \"height\": " << metadata->second.extent.height << "\n";
+            file << "        },\n";
+            file << "        \"present_mode\": " << static_cast<int>(metadata->second.presentMode) << "\n";
+            file << "      },\n";
+        }
         file << "      \"present_fps\": " << stats.presentFps << ",\n";
         file << "      \"average_frame_ms\": " << stats.averageFrameMs << ",\n";
         file << "      \"min_frame_ms\": " << stats.minFrameMs << ",\n";

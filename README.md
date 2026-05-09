@@ -18,8 +18,9 @@ implicit layer manifest template for future research
 level-controlled vkGetInstanceProcAddr/vkGetDeviceProcAddr logging
 vkQueuePresentKHR timing diagnostics without frame modification
 config parser placeholder
-CLI validate/benchmark stubs
+CLI validate/doctor/print-config/write-default-config/benchmark/self-test commands
 per-swapchain present FPS, frame-time, p95, jitter, and result counters
+GPU/device metadata and swapchain creation metadata
 one-second summary logging
 JSON diagnostics export on process exit
 ```
@@ -59,6 +60,7 @@ cmake --build build -j
 ./build/frameforge-vk-cli write-default-config
 ./build/frameforge-vk-cli print-config
 ./build/frameforge-vk-cli benchmark
+./build/frameforge-vk-cli self-test
 ```
 
 ## Configuration
@@ -114,6 +116,8 @@ The layer writes `frameforge_vk_report.json` in the current working directory wh
 ```bash
 ./scripts/run_vulkaninfo_layer.sh
 ./scripts/run_vkcube_layer.sh
+./scripts/run_vkcube_intel_layer.sh
+./scripts/run_vkcube_nvidia_layer.sh
 ./scripts/clean_logs.sh
 ```
 
@@ -122,3 +126,26 @@ The helper scripts run from the project root and set `VK_LAYER_PATH`, `VK_INSTAN
 ```bash
 FRAMEFORGE_VK_LOG=2 ./scripts/run_vkcube_layer.sh
 ```
+
+## PRIME Render Offload
+
+On hybrid Intel/NVIDIA laptops, compare reports from the integrated and discrete paths:
+
+```bash
+./scripts/run_vkcube_intel_layer.sh --c 240
+__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia ./scripts/run_vkcube_layer.sh --c 240
+./scripts/run_vkcube_nvidia_layer.sh --c 240
+```
+
+The JSON report includes `physical_devices` metadata so you can confirm which GPU path was used when the Vulkan stack exposes that data.
+
+## Validation Checklist
+
+```bash
+FRAMEFORGE_VK_LOG=0 ./scripts/run_vkcube_layer.sh --c 120
+FRAMEFORGE_VK_LOG=1 ./scripts/run_vkcube_layer.sh --c 240
+FRAMEFORGE_VK_LOG=2 ./scripts/run_vkcube_layer.sh --c 30
+FRAMEFORGE_VK_REPORT=/tmp/frameforge_vk_custom_report.json ./scripts/run_vkcube_layer.sh --c 120
+```
+
+For `app_name_filter`, set `"app_name_filter": "vkcube"` in `frameforge_vk_config.json` and rerun `./scripts/run_vkcube_layer.sh --c 120`; use a non-matching value to verify diagnostics are disabled while presentation still passes through.

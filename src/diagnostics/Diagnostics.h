@@ -27,6 +27,22 @@ struct PresentStats {
     std::uint64_t otherErrorCount = 0;
 };
 
+struct PhysicalDeviceMetadata {
+    std::string name;
+    uint32_t vendorId = 0;
+    uint32_t deviceId = 0;
+    VkPhysicalDeviceType deviceType = VK_PHYSICAL_DEVICE_TYPE_OTHER;
+    uint32_t apiVersion = VK_API_VERSION_1_0;
+};
+
+struct SwapchainMetadata {
+    uint32_t minImageCount = 0;
+    VkFormat imageFormat = VK_FORMAT_UNDEFINED;
+    VkColorSpaceKHR colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    VkExtent2D extent{};
+    VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+};
+
 class Diagnostics {
 public:
     static Diagnostics& Instance();
@@ -39,6 +55,8 @@ public:
         VkResult result,
         std::chrono::steady_clock::time_point now,
         bool summaryLog);
+    void RecordPhysicalDevice(const VkPhysicalDeviceProperties& properties);
+    void RecordSwapchain(VkSwapchainKHR swapchain, const VkSwapchainCreateInfoKHR& createInfo);
     PresentStats Snapshot() const;
     void WriteReport(const std::string& path = "frameforge_vk_report.json");
 
@@ -61,9 +79,12 @@ private:
     static std::string FormatSummary(std::uint64_t swapchainKey, const PresentStats& stats);
     static std::string CurrentTimestamp();
     static std::string VersionString(uint32_t version);
+    static std::string DeviceTypeString(VkPhysicalDeviceType type);
 
     mutable std::mutex mutex_;
     std::unordered_map<std::uint64_t, SwapchainStats> swapchains_;
+    std::vector<PhysicalDeviceMetadata> physicalDevices_;
+    std::unordered_map<std::uint64_t, SwapchainMetadata> swapchainMetadata_;
     bool reportWritten_ = false;
     std::filesystem::path reportPath_ = "frameforge_vk_report.json";
     int summaryIntervalMs_ = 1000;

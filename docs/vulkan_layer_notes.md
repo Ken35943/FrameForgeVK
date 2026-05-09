@@ -10,6 +10,9 @@ vkCreateInstance
 vkDestroyInstance
 vkCreateDevice
 vkDestroyDevice
+vkGetPhysicalDeviceProperties
+vkGetPhysicalDeviceProperties2
+vkCreateSwapchainKHR
 vkGetDeviceQueue
 vkGetDeviceQueue2
 vkQueuePresentKHR
@@ -41,6 +44,18 @@ return original VkResult
 ```
 
 No swapchain image is read, modified, delayed, replaced, or generated.
+
+## Metadata Interception
+
+The layer observes these calls only to copy metadata into the diagnostics report:
+
+```text
+vkGetPhysicalDeviceProperties
+vkGetPhysicalDeviceProperties2
+vkCreateSwapchainKHR
+```
+
+All calls are passed to the next layer/driver. `vkCreateSwapchainKHR` records creation parameters only after the next call returns `VK_SUCCESS`.
 
 Tracked result buckets:
 

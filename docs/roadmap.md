@@ -24,6 +24,9 @@ helper run/cleanup scripts: implemented
 JSON config file parser: implemented
 environment overrides: implemented
 CLI doctor/print-config/write-default-config: implemented
+CLI self-test: implemented
+GPU/device metadata: implemented
+swapchain metadata: implemented
 benchmark duration/options
 named profiles
 better logging controls
